@@ -1,0 +1,8 @@
+# Core numerical computation, physical PDE/ODE simulation & plotting
+numpy>=2.0.0
+scipy>=1.13.0
+matplotlib>=3.8.0
+
+# Optional: enables REAL Tesla V100 CUDA GPU benchmarking in sson_arch_tc_v2.py
+# (If you already have a CUDA-enabled PyTorch installed for V100, keep your existing version)
+# torch>=2.3.0
