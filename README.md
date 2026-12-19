@@ -51,3 +51,12 @@ The suites include standard TSPLIB instances such as `burma14`, `ulysses16`,
 
 The generated outputs are experiment artifacts and are not required to run the
 code.
+
+## Citation
+
+If you use this code, please cite the Zenodo release:
+
+> Liu Zhao. (2026). *liuznil/SSON: Simulation and architecture evaluation
+> code for the SSON opto-electronic hybrid architecture* (Version TC)
+> [Computer software]. Zenodo.
+> <https://doi.org/10.5281/zenodo.25414852>
