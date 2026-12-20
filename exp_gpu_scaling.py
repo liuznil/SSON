@@ -1,33 +1,28 @@
 """
-sson_arch_tc_v2.py
-===================
-Upgraded IEEE TC Evaluation Suite tailored for:
-24-Core CPU + 64GB DDR4 + Tesla V100 16GB GPU
-
-Upgrades over v1:
-1. Replaces slow Python-dict CPU baseline with C-backend Vectorized Bitmask Held-Karp DP (NumPy).
-2. Adds REAL GPU measurement on your Tesla V100 16GB (via PyTorch CUDA bitmask kernel, if installed),
-   alongside analytical NVIDIA H100 HBM3 roofline projection.
-3. Extends Exact DP scaling benchmark up to N=20 (< 100 MB RAM/VRAM) in just a few seconds.
-4. Removes tracemalloc overhead during timing so CPU/GPU latencies reflect true hardware compute/memory speed.
+exp_gpu_scaling.py
+==================
+Vectorized CPU + Real Tesla V100 CUDA + H100 Roofline + SSON Scaling Suite:
+  1. C-backend Vectorized Bitmask Held-Karp DP (NumPy) with warmup & median timing.
+  2. Real GPU measurement on Tesla V100 16GB (PyTorch CUDA bitmask kernel, if installed).
+  3. Exact DP scaling benchmark N=8..20.
+  4. Generates tc_fig3_speedup_edp_v2.png and tc_sim_summary_v2.txt
+     (or *_cpu_only.* when CUDA is unavailable to preserve archival GPU runs).
 """
 
-import math
 import time
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 
 import matplotlib.pyplot as plt
 import numpy as np
 
-# Reuse TSPLIB datasets, PPA model, and SSON physical simulator from v1
-from sson_arch_tc_sim import (
+from sson_core import (
     TSPLIB_INSTANCES,
     ArchPPASpecs,
     build_tsplib_matrix,
+    cpu_held_karp_dp as cpu_beam_dp_dict,
     evaluate_sson_ppa,
     gpu_h100_roofline_estimate,
     run_sson_physical,
-    cpu_held_karp_dp as cpu_beam_dp_dict,
 )
 
 try:
@@ -38,51 +33,52 @@ except ImportError:
     HAS_CUDA = False
 
 
-# ==============================================================================
-# 1. C-Speed Vectorized CPU Held-Karp DP (NumPy)
-# ==============================================================================
-def cpu_vectorized_held_karp(W: np.ndarray) -> Dict:
+def cpu_vectorized_held_karp(W: np.ndarray, repeats: int = 3) -> Dict:
     N = W.shape[0]
     M = N - 1
-    t0 = time.perf_counter()
 
-    # Fast vectorized popcount for 0 .. 2^M - 1
-    pc = np.zeros(1, dtype=np.uint8)
-    for _ in range(M):
-        pc = np.concatenate([pc, pc + 1])
+    def _run_once():
+        t0 = time.perf_counter()
+        pc = np.zeros(1, dtype=np.uint8)
+        for _ in range(M):
+            pc = np.concatenate([pc, pc + 1])
 
-    masks_by_k = [np.flatnonzero(pc == k).astype(np.int32) for k in range(M + 1)]
-    W_sub = W[1:, 1:].astype(np.float32)
-    W_start = W[0, 1:].astype(np.float32)
-    W_ret = W[1:, 0].astype(np.float32)
+        masks_by_k = [np.flatnonzero(pc == k).astype(np.int32) for k in range(M + 1)]
+        W_sub = W[1:, 1:].astype(np.float32)
+        W_start = W[0, 1:].astype(np.float32)
+        W_ret = W[1:, 0].astype(np.float32)
 
-    dp = np.full((1 << M, M), np.inf, dtype=np.float32)
-    for v in range(M):
-        dp[1 << v, v] = W_start[v]
-
-    for k in range(2, M + 1):
-        mk = masks_by_k[k]
+        dp = np.full((1 << M, M), np.inf, dtype=np.float32)
         for v in range(M):
-            bit = 1 << v
-            valid = mk[(mk & bit) != 0]
-            prev = valid ^ bit
-            dp[valid, v] = np.min(dp[prev] + W_sub[:, v], axis=1)
+            dp[1 << v, v] = W_start[v]
 
-    full = (1 << M) - 1
-    best_cost = float(np.min(dp[full] + W_ret))
-    wall_ms = (time.perf_counter() - t0) * 1000.0
-    mem_mb = (dp.nbytes + pc.nbytes) / (1024.0 ** 2)
+        for k in range(2, M + 1):
+            mk = masks_by_k[k]
+            for v in range(M):
+                bit = 1 << v
+                valid = mk[(mk & bit) != 0]
+                prev = valid ^ bit
+                dp[valid, v] = np.min(dp[prev] + W_sub[:, v], axis=1)
+
+        full = (1 << M) - 1
+        best_cost = float(np.min(dp[full] + W_ret))
+        wall_ms = (time.perf_counter() - t0) * 1000.0
+        mem_mb = (dp.nbytes + pc.nbytes) / (1024.0 ** 2)
+        return best_cost, wall_ms, mem_mb
+
+    times = []
+    best_cost, mem_mb = 0.0, 0.0
+    for _ in range(max(1, repeats)):
+        best_cost, wall_ms, mem_mb = _run_once()
+        times.append(wall_ms)
 
     return {
         "cost": best_cost,
-        "cpu_time_ms": wall_ms,
+        "cpu_time_ms": float(np.median(times)),
         "mem_mb": mem_mb,
     }
 
 
-# ==============================================================================
-# 2. Real Tesla V100 GPU Held-Karp DP (PyTorch CUDA)
-# ==============================================================================
 def gpu_v100_held_karp(W: np.ndarray, warmup: bool = False) -> Optional[Dict]:
     if not HAS_CUDA:
         return None
@@ -91,7 +87,6 @@ def gpu_v100_held_karp(W: np.ndarray, warmup: bool = False) -> Optional[Dict]:
     N = W.shape[0]
     M = N - 1
 
-    # Pre-build mask indices on GPU
     pc = torch.zeros(1, dtype=torch.uint8, device=device)
     for _ in range(M):
         pc = torch.cat([pc, pc + 1], dim=0)
@@ -137,24 +132,22 @@ def gpu_v100_held_karp(W: np.ndarray, warmup: bool = False) -> Optional[Dict]:
 def main():
     ppa_specs = ArchPPASpecs()
     summary = ["=== IEEE TC v2 Evaluation (Vectorized CPU + Real V100 GPU + SSON) ==="]
+
+    # Warmup CPU NumPy kernels
+    _ = cpu_vectorized_held_karp(np.ones((8, 8), dtype=float), repeats=1)
     if HAS_CUDA:
         print(f"Detected GPU: {torch.cuda.get_device_name(0)} — running REAL CUDA baseline!")
-        # Warmup CUDA context
         gpu_v100_held_karp(np.ones((8, 8), dtype=float), warmup=True)
     else:
         print("CUDA PyTorch not detected — running Vectorized CPU + H100 Roofline.")
 
-    # ------------------------------------------------------------------
-    # Benchmark A: Standard TSPLIB (burma14, ulysses16, ulysses22, berlin52)
-    # ------------------------------------------------------------------
-    tsplib_rows = []
     for name in ["burma14", "ulysses16", "ulysses22", "berlin52"]:
         W = build_tsplib_matrix(name)
         N = W.shape[0]
         bks = TSPLIB_INSTANCES[name]["opt"]
 
         if N <= 16:
-            cpu_res = cpu_vectorized_held_karp(W)
+            cpu_res = cpu_vectorized_held_karp(W, repeats=3)
             gpu_res = gpu_v100_held_karp(W)
             sson_res = run_sson_physical(W, beam_width=None, shots=3, apply_2opt_refine=False)
             sson_ref_cost = sson_res["cost"]
@@ -162,9 +155,8 @@ def main():
             h100_res = gpu_h100_roofline_estimate(N, beam_width=None)
             mode = "Exact"
         else:
-            # Beam mode on CPU/SSON
-            cpu_res_dict = cpu_beam_dp_dict(W, beam_width=512)
-            cpu_res = {"cpu_time_ms": cpu_res_dict["cpu_time_ms"], "mem_mb": cpu_res_dict["peak_ram_mb"]}
+            cpu_res_dict = cpu_beam_dp_dict(W, beam_width=512, measure_ram=False)
+            cpu_res = {"cpu_time_ms": cpu_res_dict["cpu_time_ms"], "mem_mb": 0.0}
             gpu_res = None
             sson_res = run_sson_physical(W, beam_width=512, shots=1, apply_2opt_refine=False)
             sson_ref = run_sson_physical(W, beam_width=512, shots=1, apply_2opt_refine=True)
@@ -181,7 +173,6 @@ def main():
 
         gpu_str = ""
         if gpu_res is not None:
-            # Tesla V100 active DP kernel ~150 W (TDP 300 W)
             v100_lat_s = gpu_res["gpu_time_ms"] * 1e-3
             v100_edp = (150.0 * v100_lat_s) * v100_lat_s
             gpu_str = (
@@ -189,9 +180,6 @@ def main():
                 f"EDP Gain vs V100={v100_edp / sson_ppa['edp_js']:.2e}x"
             )
 
-        tsplib_rows.append({
-            "name": name, "N": N, "gap_sson": gap_sson, "gap_ref": gap_ref
-        })
         summary.append(
             f"[TSPLIB {name:9s} | N={N:2d} | {mode:11s}] BKS={bks} | "
             f"SSON={sson_res['cost']:.0f} ({gap_sson:.2f}%), +2opt={sson_ref_cost:.0f} ({gap_ref:.2f}%) | "
@@ -200,9 +188,6 @@ def main():
             f"EDP Gain vs CPU={edp_gain_cpu:.2e}x, vs H100={edp_gain_h100:.2f}x" + gpu_str
         )
 
-    # ------------------------------------------------------------------
-    # Benchmark B: Exact DP Scaling N=8..20
-    # ------------------------------------------------------------------
     rng = np.random.default_rng(2026)
     N_scale = [8, 10, 12, 14, 16, 18, 20]
     cpu_lat_us, v100_lat_us, h100_lat_us, sson_lat_us = [], [], [], []
@@ -211,7 +196,7 @@ def main():
     for n in N_scale:
         W_rnd = rng.integers(10, 100, size=(n, n)).astype(float)
         np.fill_diagonal(W_rnd, 0.0)
-        c_res = cpu_vectorized_held_karp(W_rnd)
+        c_res = cpu_vectorized_held_karp(W_rnd, repeats=(3 if n <= 16 else 1))
         g_v100 = gpu_v100_held_karp(W_rnd)
         s_ppa = evaluate_sson_ppa(n, beam_width=None, ppa=ppa_specs)
         g_h100 = gpu_h100_roofline_estimate(n, beam_width=None)
@@ -227,7 +212,6 @@ def main():
 
         h100_lat_us.append(g_h100["h100_latency_us"])
         h100_edp_l.append(g_h100["h100_edp_js"])
-
         sson_lat_us.append(s_ppa["latency_us"])
         sson_edp_l.append(s_ppa["edp_js"])
 
@@ -243,7 +227,6 @@ def main():
         f"EDP: CPU={cpu_edp_l[-1]:.2e}, H100={h100_edp_l[-1]:.2e}, SSON={sson_edp_l[-1]:.2e} J.s"
     )
 
-    # Plot updated Fig 3 (Latency & EDP with Vectorized CPU + Real V100 + H100 + SSON)
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.0, 4.3), dpi=160)
     ax1.semilogy(N_scale, cpu_lat_us, "o--", color="#d62728", label="Vectorized CPU (24-Core Node)")
     if HAS_CUDA:
@@ -267,7 +250,6 @@ def main():
     ax2.grid(True, which="both", ls=":", alpha=0.6)
     ax2.legend(fontsize=8)
 
-    # Preserve archival CUDA-measured outputs when running on a CPU-only host
     fig_out = "tc_fig3_speedup_edp_v2.png" if HAS_CUDA else "tc_fig3_speedup_edp_v2_cpu_only.png"
     txt_out = "tc_sim_summary_v2.txt" if HAS_CUDA else "tc_sim_summary_v2_cpu_only.txt"
 
@@ -279,7 +261,7 @@ def main():
     with open(txt_out, "w", encoding="utf-8") as f:
         f.write(out_txt + "\n")
     print("\n" + out_txt)
-    print(f"\nGenerated updated figure: {fig_out}")
+    print(f"\nGenerated figure: {fig_out}")
     print(f"Saved summary: {txt_out}")
 
 
