@@ -75,7 +75,8 @@ code.
 
 If you use this code, please cite the Zenodo release:
 
-> Liu Zhao. (2026). *liuznil/SSON: Simulation and architecture evaluation
-> code for the SSON opto-electronic hybrid architecture* (Version TC)
+> Liu Zhao. (2026). *liuznil/SSON: An Optoelectronic In-Transit Dynamic
+> Programming Accelerator for the Traveling Salesperson Problem via
+> First-Arrival Competition and Predecessor Recovery* (Version v2.0.0)
 > [Computer software]. Zenodo.
-> <https://doi.org/10.5281/zenodo.25414852>
+> <https://doi.org/10.5281/zenodo.25437711>
