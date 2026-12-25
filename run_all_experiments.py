@@ -13,7 +13,6 @@ import sys
 
 
 SCRIPTS = [
-    ("fig_microarch.py", "Microarchitecture diagram (Fig. 1)"),
     ("exp_baseline_ppa.py", "Baseline CPU DP, PPA breakdown, TSPLIB accuracy"),
     ("exp_gpu_scaling.py", "Vectorized CPU + CUDA V100 + H100 roofline scaling"),
     ("exp_sensitivity_reliability.py", "Sensitivity, reliability Monte Carlo, large-N AWP"),
