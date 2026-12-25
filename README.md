@@ -8,8 +8,6 @@ The repository is organized into a shared core module and modular figure/experim
 - `sson_core.py`: shared TSPLIB95 matrix builders, synthetic `EUC_2D` generator,
   hybrid optoelectronic PPA model, CPU Held-Karp/Beam-DP baseline, H100
   roofline model, and SSON physical-layer simulator.
-- `fig_microarch.py`: generates the system microarchitecture diagram
-  (`tc_fig0_microarch.pdf` and `tc_fig0_microarch.png`).
 - `exp_baseline_ppa.py`: runs baseline CPU DP, PPA breakdown, and TSPLIB
   accuracy evaluations (`tc_fig1_ppa_breakdown.png`,
   `tc_fig2_tsplib_accuracy.png`, `tc_fig3_speedup_edp.png`,
@@ -47,7 +45,6 @@ python run_all_experiments.py
 Or run individual scripts as needed:
 
 ```bash
-python fig_microarch.py
 python exp_baseline_ppa.py
 python exp_gpu_scaling.py
 python exp_sensitivity_reliability.py
